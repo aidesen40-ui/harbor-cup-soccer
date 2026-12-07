@@ -1,59 +1,122 @@
-// The screenshot scenes behind ?shot=start|play|goal|end. Each one plays
-// the real rules forward from a fresh world with the AI running both
-// teams, so the frame is what a real match looks like — and the same seed
-// always gives the same frame.
+// Harbor Cup Soccer — the staged scenes for the screenshots.
+//
+// The playtest loads the game with ?shot=start|play|goal|end&seed=N
+// and waits for window.__shotReady. Each scene arranges the match
+// into one frozen moment — kick-off, mid-match, a goal celebration,
+// full time — so the screenshots show the game as it really looks.
+// Nothing here plays the match; it only poses it.
+import { TUNE } from './config.js';
 
-import { EVENT_GOAL, EVENT_OVER } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { MATCH_SECONDS, STEP } from './config.js';
+const P = TUNE.pitch;
+const CX = (P.x0 + P.x1) / 2;
+const CY = (P.y0 + P.y1) / 2;
 
-const PLAY_SECONDS = 26;
-const GOAL_LIMIT_SECONDS = 150;
-const END_LIMIT_SECONDS = MATCH_SECONDS + 10;
+// Spread the two sides into a believable mid-match shape is done
+// inline in each pose below, with fixed spots the screenshots can
+// rely on.
 
-function simulate(world, seconds, stopOn) {
-  const steps = Math.floor(seconds / STEP);
-  for (let index = 0; index < steps; index += 1) {
-    const events = world.step(STEP, null);
-    if (stopOn && (events & stopOn)) return events;
-    if (world.state.phase === 'over') return EVENT_OVER;
-  }
-  return 0;
+function poseKickoff(match) {
+  const s = match.state;
+  match.resetKickoff(0);
+  s.phase = 'title';
+  s.elapsed = 0;
+  s.score = [0, 0];
+  s.message = 'Harbor Cup Soccer — press Space to kick off';
 }
 
-/**
- * Set `world` to the named scene (start, play, goal or end; any other name
- * is start) and return the screen to draw over it and the best result to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name === 'play') {
-    simulate(world, PLAY_SECONDS, 0);
-    // A goal inside the window leaves the celebration banner up; play on
-    // until the teams are kicking off again, so this frame shows open play
-    // rather than a second goal shot.
-    let extra = 0;
-    while (world.state.phase !== 'play' && extra < 10 / STEP) {
-      world.step(STEP, null);
-      extra += 1;
-    }
-    return { screen: SCREEN_PLAY, best: 0 };
-  }
-  if (name === 'goal') {
-    const events = simulate(world, GOAL_LIMIT_SECONDS, EVENT_GOAL);
-    if (!(events & EVENT_GOAL)) {
-      // A goalless 150 seconds is possible; stage the celebration instead
-      // of handing the judge a quiet frame.
-      world.forceGoal(world.state.clock % 2 < 1 ? 0 : 1);
-    }
-    return { screen: SCREEN_PLAY, best: 0 };
-  }
-  if (name === 'end') {
-    simulate(world, END_LIMIT_SECONDS, EVENT_OVER);
-    const fox = world.state.score[0];
-    const sea = world.state.score[1];
-    return { screen: SCREEN_OVER, best: Math.max(0, fox - sea) };
-  }
-  // start: the kick-off formation, untouched, under the title screen.
-  return { screen: SCREEN_TITLE, best: 0 };
+function posePlay(match) {
+  const s = match.state;
+  match.resetKickoff(0);
+  s.phase = 'play';
+  s.score = [1, 0];
+  match.setClock(16, 47);
+  // A Foxes midfielder carrying the ball towards the Seals box,
+  // a Seals defender closing in, the rest spread up the pitch.
+  const carrier = s.players[2];
+  carrier.x = 880;
+  carrier.y = 400;
+  carrier.face = 0;
+  s.ball.owner = 2;
+  s.ball.x = 906;
+  s.ball.y = 400;
+  s.ball.z = 0;
+  const presser = s.players[6];
+  presser.x = 940;
+  presser.y = 440;
+  const runner = s.players[3];
+  runner.x = 1020;
+  runner.y = 330;
+  const keeper = s.players[4];
+  keeper.x = P.x1 - 30;
+  keeper.y = 400;
+  s.players[1].x = 560;
+  s.players[1].y = 560;
+  s.players[5].x = 700;
+  s.players[5].y = 250;
+  s.players[7].x = 1050;
+  s.players[7].y = 560;
+  s.players[0].x = P.x0 + 30;
+  s.players[0].y = 420;
+  match.refreshControl();
+  s.message = 'Kick-off! Ember Foxes vs Harbor Seals';
+}
+
+function poseGoal(match) {
+  const s = match.state;
+  match.resetKickoff(0);
+  s.phase = 'goal';
+  s.score = [1, 0];
+  match.setClock(16, 47);
+  s.goalClock = 999;
+  s.lastScorer = 0;
+  s.banner = { text: 'GOAL!', sub: 'Ember Foxes score! 1 – 0' };
+  s.message = 'GOAL! Ember Foxes score! 1 – 0';
+  // The ball is in the Seals net; the scorer wheels away.
+  s.ball.owner = -1;
+  s.ball.x = P.x1 + 12;
+  s.ball.y = CY;
+  s.ball.z = 0;
+  const scorer = s.players[3];
+  scorer.x = 1080;
+  scorer.y = 380;
+  const keeper = s.players[4];
+  keeper.x = P.x1 - 10;
+  keeper.y = 470;
+  s.players[2].x = 980;
+  s.players[2].y = 480;
+  match.refreshControl();
+}
+
+function poseEnd(match) {
+  const s = match.state;
+  match.resetKickoff(0);
+  s.phase = 'done';
+  s.score = [2, 3];
+  s.elapsed = TUNE.matchSeconds;
+  s.banner = {
+    text: 'FULL TIME',
+    sub: 'Ember Foxes 2 – 3 Harbor Seals',
+  };
+  s.message = 'Full time! Ember Foxes 2 – 3 Harbor Seals — press Space to play again';
+  // Players scattered where the whistle found them.
+  s.players[2].x = 700;
+  s.players[2].y = 380;
+  s.players[3].x = 900;
+  s.players[3].y = 500;
+  s.players[6].x = 820;
+  s.players[6].y = 300;
+  s.players[7].x = 1000;
+  s.players[7].y = 420;
+  s.ball.owner = -1;
+  s.ball.x = CX + 40;
+  s.ball.y = CY - 60;
+  s.ball.z = 0;
+  match.refreshControl();
+}
+
+export function stageScene(match, kind) {
+  if (kind === 'start') poseKickoff(match);
+  else if (kind === 'play') posePlay(match);
+  else if (kind === 'goal') poseGoal(match);
+  else if (kind === 'end') poseEnd(match);
 }

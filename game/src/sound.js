@@ -1,77 +1,124 @@
-// Small sounds, synthesised with WebAudio so the game ships no audio
-// files: a thump for a kick, a two-tone whistle for kick-off and full
-// time, and a swell of crowd noise for a goal. Everything is guarded:
-// with no audio device, or before the first gesture, the game simply
-// plays silent.
-
-export function createSound() {
-  let context = null;
+// Harbor Cup Soccer — the crowd and the whistle, synthesised.
+//
+// Every sound is built from WebAudio oscillators and filtered noise:
+// no audio files, nothing fetched, nothing to fail offline. The
+// context is created lazily on the first gesture and every call is
+// guarded, so a headless run without audio simply stays silent.
+export function makeAudio() {
+  let ctx = null;
+  let master = null;
 
   function ensure() {
-    if (context) return context;
     try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContext) return null;
-      context = new AudioContext();
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return false;
+        ctx = new AC();
+        master = ctx.createGain();
+        master.gain.value = 0.5;
+        master.connect(ctx.destination);
+      }
+      if (ctx.state === 'suspended') void ctx.resume();
+      return true;
     } catch {
-      context = null;
+      return false;
     }
-    return context;
   }
 
-  function tone(frequency, seconds, type, gainValue, when = 0) {
-    const audio = ensure();
-    if (!audio) return;
+  function tone(freq, dur, type, vol, when = 0) {
+    if (!ctx || !master) return;
     try {
-      const oscillator = audio.createOscillator();
-      const gain = audio.createGain();
-      oscillator.type = type;
-      oscillator.frequency.value = frequency;
-      gain.gain.setValueAtTime(gainValue, audio.currentTime + when);
-      gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + when + seconds);
-      oscillator.connect(gain);
-      gain.connect(audio.destination);
-      oscillator.start(audio.currentTime + when);
-      oscillator.stop(audio.currentTime + when + seconds);
+      const t0 = ctx.currentTime + when;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type;
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0, t0);
+      g.gain.linearRampToValueAtTime(vol, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g);
+      g.connect(master);
+      o.start(t0);
+      o.stop(t0 + dur + 0.05);
     } catch {
-      // A sound that cannot play is never worth breaking the game over.
+      /* silent */
+    }
+  }
+
+  function noiseBurst(dur, vol, filterFreq) {
+    if (!ctx || !master) return;
+    try {
+      const len = Math.floor(ctx.sampleRate * dur);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = filterFreq;
+      f.Q.value = 0.8;
+      const g = ctx.createGain();
+      g.gain.value = vol;
+      src.connect(f);
+      f.connect(g);
+      g.connect(master);
+      src.start();
+    } catch {
+      /* silent */
+    }
+  }
+
+  function cheerSwell(dur) {
+    if (!ctx || !master) return;
+    try {
+      const len = Math.floor(ctx.sampleRate * dur);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.min(1, i / (len * 0.08)) * (1 - i / len);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 900;
+      f.Q.value = 0.5;
+      const g = ctx.createGain();
+      g.gain.value = 0.6;
+      src.connect(f);
+      f.connect(g);
+      g.connect(master);
+      src.start();
+    } catch {
+      /* silent */
     }
   }
 
   return {
-    /** Call from a user gesture so the browser lets audio start. */
-    unlock() {
-      const audio = ensure();
-      if (audio && audio.state === 'suspended') audio.resume().catch(() => {});
-    },
+    ensure,
     kick() {
-      tone(140, 0.09, 'sine', 0.25);
+      tone(150, 0.09, 'sine', 0.5);
+      noiseBurst(0.06, 0.35, 900);
     },
-    whistle() {
-      tone(2350, 0.28, 'square', 0.08);
-      tone(2350, 0.45, 'square', 0.08, 0.34);
+    save() {
+      noiseBurst(0.12, 0.4, 500);
+      tone(220, 0.1, 'triangle', 0.25);
+    },
+    bar() {
+      tone(620, 0.16, 'square', 0.16);
+      tone(415, 0.2, 'square', 0.14, 0.05);
+    },
+    whistle(long) {
+      tone(2350, long ? 0.7 : 0.28, 'sine', 0.22);
+      tone(2350, long ? 0.7 : 0.28, 'sine', 0.22, long ? 0.85 : 0.35);
+      if (long) tone(2350, 0.9, 'sine', 0.22, 1.7);
     },
     cheer() {
-      const audio = ensure();
-      if (!audio) return;
-      try {
-        const length = Math.floor(audio.sampleRate * 1.4);
-        const buffer = audio.createBuffer(1, length, audio.sampleRate);
-        const data = buffer.getChannelData(0);
-        for (let i = 0; i < length; i += 1) {
-          data[i] = (Math.random() * 2 - 1) * (1 - i / length) * 0.22;
-        }
-        const source = audio.createBufferSource();
-        source.buffer = buffer;
-        const filter = audio.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.value = 900;
-        source.connect(filter);
-        filter.connect(audio.destination);
-        source.start();
-      } catch {
-        // Silence is fine.
-      }
+      cheerSwell(1.4);
+      tone(523, 0.25, 'triangle', 0.12, 0.05);
+      tone(659, 0.25, 'triangle', 0.12, 0.12);
     },
   };
 }

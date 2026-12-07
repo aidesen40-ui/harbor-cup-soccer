@@ -1,84 +1,95 @@
-// Keyboard and pointer input. Held keys steer the controlled player;
-// one-shot presses (confirm, pause, pass, shoot) are collected as bit
-// flags and consumed once by the loop, so a press landing between two
-// frames is neither lost nor counted twice. Clicking the pitch passes
-// toward that spot; a click anywhere confirms on the title / full-time
-// screens.
+// Keyboard + mouse for the harbour pitch. Tracks held keys, edge
+// presses (Space to pass / start, X to shoot, P to pause) and
+// click-to-pass points, all reported in canvas pixels.
+export function makePad(canvas) {
+  const held = new Set();
+  const edge = new Set();
+  let clickPoint = null;
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_PASS = 4;
-export const ACTION_SHOOT = 8;
+  const CODE = {
+    pass: ['Space'],
+    shoot: ['KeyX'],
+    pause: ['KeyP'],
+  };
 
-const KEYS_UP = new Set(['ArrowUp', 'KeyW']);
-const KEYS_DOWN = new Set(['ArrowDown', 'KeyS']);
-const KEYS_LEFT = new Set(['ArrowLeft', 'KeyA']);
-const KEYS_RIGHT = new Set(['ArrowRight', 'KeyD']);
-const KEYS_CONFIRM = new Set(['Enter']);
-const KEYS_PAUSE = new Set(['KeyP', 'Escape']);
-const KEYS_PASS = new Set(['Space']);
-const KEYS_SHOOT = new Set(['KeyX', 'KeyK']);
-const KEYS_SPRINT = new Set(['ShiftLeft', 'ShiftRight']);
+  function toCanvas(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - r.left) * canvas.width) / r.width,
+      y: ((e.clientY - r.top) * canvas.height) / r.height,
+    };
+  }
 
-export function createInput(canvas) {
-  const held = { up: false, down: false, left: false, right: false, sprint: false };
-  let queued = 0;
-  /** Last click in canvas pixels, or null. The loop turns it into pitch coordinates. */
-  let click = null;
-
-  window.addEventListener('keydown', (event) => {
-    if (KEYS_UP.has(event.code)) held.up = true;
-    else if (KEYS_DOWN.has(event.code)) held.down = true;
-    else if (KEYS_LEFT.has(event.code)) held.left = true;
-    else if (KEYS_RIGHT.has(event.code)) held.right = true;
-    else if (KEYS_SPRINT.has(event.code)) held.sprint = true;
-    else if (KEYS_PASS.has(event.code)) { if (!event.repeat) queued |= ACTION_PASS; }
-    else if (KEYS_SHOOT.has(event.code)) { if (!event.repeat) queued |= ACTION_SHOOT; }
-    else if (KEYS_CONFIRM.has(event.code)) { if (!event.repeat) queued |= ACTION_CONFIRM; }
-    else if (KEYS_PAUSE.has(event.code)) { if (!event.repeat) queued |= ACTION_PAUSE; }
-    else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (KEYS_UP.has(event.code)) held.up = false;
-    else if (KEYS_DOWN.has(event.code)) held.down = false;
-    else if (KEYS_LEFT.has(event.code)) held.left = false;
-    else if (KEYS_RIGHT.has(event.code)) held.right = false;
-    else if (KEYS_SPRINT.has(event.code)) held.sprint = false;
-  });
-  // A key let go while the tab is hidden never sends keyup: drop everything on blur.
-  window.addEventListener('blur', () => {
-    held.up = held.down = held.left = held.right = held.sprint = false;
-  });
-  canvas.addEventListener('pointerdown', (event) => {
-    const rect = canvas.getBoundingClientRect();
-    click = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    queued |= ACTION_CONFIRM;
-  });
+  function onDown(e) {
+    if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+    if (!e.repeat) edge.add(e.code);
+    held.add(e.code);
+  }
+  function onUp(e) {
+    held.delete(e.code);
+  }
+  function onClick(e) {
+    clickPoint = toCanvas(e);
+  }
+  function onBlur() {
+    held.clear();
+    edge.clear();
+  }
 
   return {
-    /** Steering direction {x, y}, normalised, from the held movement keys. */
-    direction() {
-      const x = (held.right ? 1 : 0) - (held.left ? 1 : 0);
-      const y = (held.down ? 1 : 0) - (held.up ? 1 : 0);
-      if (x === 0 && y === 0) return { x: 0, y: 0 };
-      const len = Math.hypot(x, y);
-      return { x: x / len, y: y / len };
+    attach() {
+      window.addEventListener('keydown', onDown);
+      window.addEventListener('keyup', onUp);
+      window.addEventListener('blur', onBlur);
+      canvas.addEventListener('mousedown', onClick);
+    },
+    // Movement axis from WASD or the arrow keys, -1..1 on each axis.
+    axis() {
+      let x = 0;
+      let y = 0;
+      if (held.has('ArrowLeft') || held.has('KeyA')) x -= 1;
+      if (held.has('ArrowRight') || held.has('KeyD')) x += 1;
+      if (held.has('ArrowUp') || held.has('KeyW')) y -= 1;
+      if (held.has('ArrowDown') || held.has('KeyS')) y += 1;
+      if (x !== 0 && y !== 0) {
+        x *= Math.SQRT1_2;
+        y *= Math.SQRT1_2;
+      }
+      return { x, y };
     },
     sprinting() {
-      return held.sprint;
+      return held.has('ShiftLeft') || held.has('ShiftRight');
     },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = queued;
-      queued = 0;
-      return taken;
+    // Edge-triggered: true once per physical press, then consumed.
+    pressed(kind) {
+      for (const code of CODE[kind] || []) {
+        if (edge.has(code)) {
+          edge.delete(code);
+          return true;
+        }
+      }
+      return false;
     },
-    /** The last click in canvas pixels since the last call, or null. */
+    anyMove() {
+      return (
+        held.has('ArrowLeft') ||
+        held.has('ArrowRight') ||
+        held.has('ArrowUp') ||
+        held.has('ArrowDown') ||
+        held.has('KeyA') ||
+        held.has('KeyD') ||
+        held.has('KeyW') ||
+        held.has('KeyS')
+      );
+    },
+    // The latest click on the pitch, or null. Consumed on read.
     takeClick() {
-      const taken = click;
-      click = null;
-      return taken;
+      const p = clickPoint;
+      clickPoint = null;
+      return p;
+    },
+    endFrame() {
+      edge.clear();
     },
   };
 }

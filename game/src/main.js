@@ -1,169 +1,65 @@
-// Boot and the one loop: input is read every frame, the world advances in
-// fixed 1/60 s steps (several in a slow frame, none in a fast one), and the
-// renderer paints what is there. The game moves between four screens:
-// title, play, paused and full time.
+// Harbor Cup Soccer — the bootstrap.
 //
-// ?seed=N fixes the match. ?shot=start|play|goal|end (with &seed=N) stages
-// that scene instead of running the loop, paints it twice and sets
-// window.__shotReady for a screenshot.
-import { BEST_KEY, FIELD, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_GOAL, EVENT_OVER } from './world.js';
-import {
-  ACTION_CONFIRM,
-  ACTION_PASS,
-  ACTION_PAUSE,
-  ACTION_SHOOT,
-  createInput,
-} from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
-import { createSound } from './sound.js';
+// Wires the match, the painter, the pad and the sound together and
+// runs the frame loop. With ?shot= in the URL it poses one frozen
+// scene for the screenshots instead of playing; without it, it
+// plays a full match from the title screen.
+import { TUNE } from './config.js';
+import { makeRng } from './random.js';
+import { makePad } from './input.js';
+import { makeMatch } from './world.js';
+import { makePainter } from './render.js';
+import { makeAudio } from './sound.js';
+import { stageScene } from './shots.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
-
-const params = new URLSearchParams(window.location.search);
+const params = new URLSearchParams(location.search);
+const seed = parseInt(params.get('seed') || '1', 10) || 1;
 const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
 
 const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-const sound = createSound();
+const statusEl = document.getElementById('status');
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+const rng = makeRng(seed);
+const match = makeMatch(rng);
+const painter = makePainter(canvas);
+const pad = makePad(canvas);
+const audio = makeAudio();
+
+pad.attach();
+window.addEventListener('keydown', () => audio.ensure(), { once: true });
+window.addEventListener('mousedown', () => audio.ensure(), { once: true });
+
+function syncStatus() {
+  statusEl.textContent = match.state.message;
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best result then lasts this visit only.
-  }
+function playSound(name) {
+  if (name === 'kick') audio.kick();
+  else if (name === 'save') audio.save();
+  else if (name === 'bar') audio.bar();
+  else if (name === 'cheer') audio.cheer();
+  else if (name === 'whistle') audio.whistle(match.state.phase === 'done');
 }
 
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
+if (shot) {
+  // A staged scene: pose it, paint one frame, say ready.
+  stageScene(match, shot);
+  painter.draw(match);
+  syncStatus();
+  window.__shotReady = true;
+} else {
   let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each goal.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    sound.unlock();
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    sound.whistle();
-    announce('Kick-off. Ember Foxes against Harbor Seals, two minutes.');
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    const margin = world.state.score[0] - world.state.score[1];
-    if (margin > best) {
-      best = margin;
-      saveBest(best);
-    }
-    sound.whistle();
-    announce(`Full time. Foxes ${world.state.score[0]}, Seals ${world.state.score[1]}.`);
-  }
-
-  function step() {
-    const click = input.takeClick();
-    const actions = input.takeActions();
-    let clickPoint = null;
-    if (click) {
-      const rect = canvas.getBoundingClientRect();
-      clickPoint = {
-        x: (click.x * FIELD.width) / rect.width,
-        y: (click.y * FIELD.height) / rect.height,
-      };
-    }
-    if (actions & (ACTION_CONFIRM | ACTION_PASS) && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) {
-      // Space is the pass button in play and the kick-off button everywhere else.
-      startGame();
-      return;
-    }
-    if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-      return;
-    }
-    if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-      return;
-    }
-    if (screen !== SCREEN_PLAY) return;
-    const human = {
-      dir: input.direction(),
-      sprint: input.sprinting(),
-      pass: Boolean(actions & ACTION_PASS) || Boolean(clickPoint),
-      shoot: Boolean(actions & ACTION_SHOOT),
-      click: clickPoint,
-    };
-    const events = world.step(STEP, human);
-    if (events & EVENT_GOAL) {
-      const scorer = world.state.lastScorer === 0 ? 'Ember Foxes' : 'Harbor Seals';
-      sound.cheer();
-      announce(`Goal! ${scorer} score. Foxes ${world.state.score[0]}, Seals ${world.state.score[1]}.`);
-    }
-    if (events & EVENT_OVER) endGame();
-    if (human.pass || human.shoot) sound.kick();
-  }
-
   function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
-      }
-    } else {
-      accumulator = 0;
-    }
-    renderer.draw(world.state, screen, best);
+    match.update(dt, pad);
+    pad.endFrame();
+    painter.draw(match);
+    syncStatus();
+    for (const ev of match.takeEvents()) playSound(ev);
+    requestAnimationFrame(frame);
   }
-
-  // Leaving the tab pauses a running game rather than letting the clock run unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Harbor Cup Soccer. Press Space or click to kick off.');
+  painter.draw(match);
+  syncStatus();
   requestAnimationFrame(frame);
 }
-
-if (shot) runShot(shot);
-else runGame();
